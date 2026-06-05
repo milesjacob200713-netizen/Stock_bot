@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Momentum Backtester</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><span class="logo">▲</span> Momentum Backtester</h1>
+    <p class="sub">1-hour MACD · QQQ regime · 15m confirm · hybrid exit — with realistic costs, ATR stops, filters &amp; out-of-sample validation.</p>
+  </header>
+
+  {% if error %}<div class="banner err">{{ error }}</div>{% endif %}
+  {% if not keys_ok %}
+    <div class="banner warn">No Alpaca keys detected. Add <code>ALPACA_KEY</code> and <code>ALPACA_SECRET</code> to your <code>.env</code> file, then reload.</div>
+  {% endif %}
+
+  <form id="cfgForm" method="post" action="{{ url_for('run') }}">
+
+    <section class="sect">
+      <h2 class="sect-title"><span class="ic">🌐</span> Universe &amp; data</h2>
+      <div class="grid">
+        <label class="field wide">Stocks <span class="tip">comma-separated tickers</span>
+          <input type="text" name="stocks" value="{{ cfg.stocks|join(', ') }}" placeholder="NVDA, AMD, MU">
+        </label>
+        <label class="field">Start date<input type="date" name="start" value="{{ cfg.start }}"></label>
+        <label class="field">End date<input type="date" name="end" value="{{ cfg.end }}"></label>
+        <label class="field">Market proxy <span class="tip">regime source</span>
+          <input type="text" name="market_proxy" value="{{ cfg.market_proxy }}"></label>
+        <div class="field">Data feed
+          <div class="segmented">
+            <input type="radio" id="feed_iex" name="feed" value="iex" {{ 'checked' if cfg.feed=='iex' }}><label for="feed_iex">IEX · free</label>
+            <input type="radio" id="feed_sip" name="feed" value="sip" {{ 'checked' if cfg.feed=='sip' }}><label for="feed_sip">SIP · paid</label>
+          </div>
+        </div>
+        <label class="field">Trigger timeframe
+          <select name="entry_tf">
+            {% for tf in ['1Hour','2Hour','30Min','15Min'] %}<option value="{{ tf }}" {{ 'selected' if cfg.entry_tf==tf }}>{{ tf }}</option>{% endfor %}
+          </select>
+        </label>
+        <label class="field">Confirm timeframe
+          <select name="confirm_tf">
+            {% for tf in ['15Min','5Min','30Min','1Hour'] %}<option value="{{ tf }}" {{ 'selected' if cfg.confirm_tf==tf }}>{{ tf }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section class="sect">
+      <h2 class="sect-title"><span class="ic">📊</span> Market regime</h2>
+      <div class="grid">
+        <label class="field">Regime MA <span class="unit">days</span><input type="number" name="regime_ma" value="{{ cfg.regime_ma }}"></label>
+        <label class="field">Regime buffer <span class="unit">e.g. 0.02 = 2%</span><input type="number" step="0.005" name="regime_buffer" value="{{ cfg.regime_buffer }}"></label>
+      </div>
+    </section>
+
+    <section class="sect">
+      <h2 class="sect-title"><span class="ic">📈</span> Indicators</h2>
+      <div class="grid">
+        <label class="field">MACD fast<input type="number" name="macd_fast" value="{{ cfg.macd_fast }}"></label>
+        <label class="field">MACD slow<input type="number" name="macd_slow" value="{{ cfg.macd_slow }}"></label>
+        <label class="field">MACD signal<input type="number" name="macd_signal" value="{{ cfg.macd_signal }}"></label>
+        <label class="field">RSI period<input type="number" name="rsi_period" value="{{ cfg.rsi_period }}"></label>
+        <label class="field">ATR period<input type="number" name="atr_period" value="{{ cfg.atr_period }}"></label>
+      </div>
+    </section>
+
+    <section class="sect">
+      <h2 class="sect-title"><span class="ic">🎯</span> Entry filters</h2>
+      <div class="grid">
+        <label class="switch">
+          <input type="checkbox" name="use_rsi_veto" {{ 'checked' if cfg.use_rsi_veto }}>
+          <span class="slider"></span><span class="switch-label">RSI veto on extremes</span>
+        </label>
+        <label class="field">Skip longs if RSI &gt;<input type="number" step="1" name="rsi_long_veto" value="{{ cfg.rsi_long_veto }}"></label>
+        <label class="field">Skip shorts if RSI &lt;<input type="number" step="1" name="rsi_short_veto" value="{{ cfg.rsi_short_veto }}"></label>
+        <label class="switch">
+          <input type="checkbox" name="use_volume_filter" {{ 'checked' if cfg.use_volume_filter }}>
+          <span class="slider"></span><span class="switch-label">Volume filter</span>
+        </label>
+        <label class="field">Volume MA <span class="unit">bars</span><input type="number" name="volume_ma" value="{{ cfg.volume_ma }}"></label>
+        <label class="field">Volume &gt; mult × MA<input type="number" step="0.1" name="volume_mult" value="{{ cfg.volume_mult }}"></label>
+      </div>
+    </section>
+
+    <section class="sect">
+      <h2 class="sect-title"><span class="ic">🚪</span> Exit</h2>
+      <div class="grid">
+        <div class="field">Stop type
+          <div class="segmented">
+            <input type="radio" id="stop_fixed" name="stop_type" value="fixed" {{ 'checked' if cfg.stop_type=='fixed' }}><label for="stop_fixed">Fixed %</label>
+            <input type="radio" id="stop_atr" name="stop_type" value="atr" {{ 'checked' if cfg.stop_type=='atr' }}><label for="stop_atr">ATR-based</label>
+          </div>
+        </div>
+        <label class="field">Fixed stop <span class="unit">%</span><input type="number" step="0.1" name="stop_pct" value="{{ cfg.stop_pct }}"></label>
+        <label class="field">ATR multiplier<input type="number" step="0.1" name="atr_mult" value="{{ cfg.atr_mult }}"></label>
+        <label class="switch">
+          <input type="checkbox" name="use_take_profit" {{ 'checked' if cfg.use_take_profit }}>
+          <span class="slider"></span><span class="switch-label">Take-profit</span>
+        </label>
+        <label class="field">Take-profit <span class="unit">%</span><input type="number" step="0.1" name="take_profit_pct" value="{{ cfg.take_profit_pct }}"></label>
+        <label class="field">Max hold <span class="unit">bars</span><input type="number" name="max_hold_bars" value="{{ cfg.max_hold_bars }}"></label>
+      </div>
+    </section>
+
+    <section class="sect">
+      <h2 class="sect-title"><span class="ic">💸</span> Costs <span class="tip">make the edge honest</span></h2>
+      <div class="grid">
+        <label class="field">Commission / side <span class="unit">%</span><input type="number" step="0.005" name="commission_pct" value="{{ cfg.commission_pct }}"></label>
+        <label class="field">Slippage / side <span class="unit">%</span><input type="number" step="0.005" name="slippage_pct" value="{{ cfg.slippage_pct }}"></label>
+        <label class="field">Half-spread / side <span class="unit">%</span><input type="number" step="0.005" name="spread_pct" value="{{ cfg.spread_pct }}"></label>
+        <label class="field">Overnight financing <span class="unit">% / night</span><input type="number" step="0.005" name="financing_daily_pct" value="{{ cfg.financing_daily_pct }}"></label>
+      </div>
+    </section>
+
+    <section class="sect">
+      <h2 class="sect-title"><span class="ic">🧪</span> Capital &amp; validation</h2>
+      <div class="grid">
+        <label class="field">Starting capital <span class="unit">$</span><input type="number" name="starting_capital" value="{{ cfg.starting_capital }}"></label>
+        <label class="field">Out-of-sample split <span class="unit">0–0.9, 0 = off</span><input type="number" step="0.05" min="0" max="0.9" name="oos_split" value="{{ cfg.oos_split }}"></label>
+      </div>
+      <p class="hint">e.g. 0.3 holds out the last 30% of the date range and reports it separately — a quick overfitting check.</p>
+    </section>
+
+    <div class="actionbar">
+      <button type="submit" id="runBtn">Run backtest →</button>
+      <span class="hint">First run fetches from Alpaca (~10–60s); repeat runs are cached &amp; instant.</span>
+    </div>
+  </form>
+</div>
+
+<!-- ===== live progress overlay ===== -->
+<div id="overlay" class="overlay">
+  <div class="overlay-card">
+    <div id="spinner" class="spinner"></div>
+    <h3 id="ovTitle">Running backtest…</h3>
+    <div class="progress"><div id="bar" class="progress-bar"></div></div>
+    <div class="progress-meta"><span id="pct">0%</span><span id="stepMsg">Starting…</span></div>
+    <ul id="checklist" class="checklist"></ul>
+    <div id="errBox" class="errbox" style="display:none"></div>
+    <button type="button" id="closeBtn" class="ghost" style="display:none" onclick="hideOverlay()">Close</button>
+  </div>
+</div>
+
+<script>
+  const form = document.getElementById('cfgForm');
+  const overlay = document.getElementById('overlay');
+  const bar = document.getElementById('bar');
+  const pct = document.getElementById('pct');
+  const stepMsg = document.getElementById('stepMsg');
+  const checklist = document.getElementById('checklist');
+  const spinner = document.getElementById('spinner');
+  const errBox = document.getElementById('errBox');
+  const closeBtn = document.getElementById('closeBtn');
+  const ovTitle = document.getElementById('ovTitle');
+  let poll = null;
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    showOverlay();
+    try {
+      const res = await fetch('{{ url_for("run") }}', { method: 'POST', body: new FormData(form) });
+      const j = await res.json();
+      if (!res.ok || j.error) return fail(j.error || 'Could not start the backtest.');
+      startPolling(j.job_id);
+    } catch (err) {
+      fail('Network error starting the backtest.');
+    }
+  });
+
+  function startPolling(jobId) {
+    poll = setInterval(async () => {
+      let p;
+      try { p = await (await fetch('/progress/' + jobId)).json(); }
+      catch (e) { return; }   // transient; try again next tick
+      updateUI(p);
+      if (p.status === 'done') { clearInterval(poll); window.location = '/results/' + jobId; }
+      else if (p.status === 'error') { clearInterval(poll); fail(p.error || 'Backtest failed.'); }
+    }, 400);
+  }
+
+  function updateUI(p) {
+    bar.style.width = (p.percent || 0) + '%';
+    pct.textContent = (p.percent || 0) + '%';
+    stepMsg.textContent = p.message || '';
+    if (checklist.children.length === 0 && p.stocks) {
+      p.stocks.forEach((s) => {
+        const li = document.createElement('li');
+        li.innerHTML = '<span class="dot"></span>' + s;
+        checklist.appendChild(li);
+      });
+    }
+    checklist.querySelectorAll('li').forEach((li, idx) => {
+      li.classList.remove('done', 'active');
+      if (idx < p.completed_syms) li.classList.add('done');
+      else if (idx === p.completed_syms && p.status === 'running') li.classList.add('active');
+    });
+  }
+
+  function showOverlay() {
+    overlay.classList.add('show');
+    overlay.classList.remove('error');
+    ovTitle.textContent = 'Running backtest…';
+    bar.style.width = '0%'; pct.textContent = '0%'; stepMsg.textContent = 'Starting…';
+    checklist.innerHTML = '';
+    errBox.style.display = 'none';
+    spinner.style.display = '';
+    closeBtn.style.display = 'none';
+  }
+
+  function fail(msg) {
+    if (poll) clearInterval(poll);
+    overlay.classList.add('error');
+    ovTitle.textContent = 'Backtest failed';
+    spinner.style.display = 'none';
+    errBox.style.display = '';
+    errBox.textContent = msg;
+    closeBtn.style.display = '';
+  }
+
+  function hideOverlay() { overlay.classList.remove('show'); }
+</script>
+</body>
+</html>

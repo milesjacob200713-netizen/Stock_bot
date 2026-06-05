@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Backtest Results</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<div class="wrap">
+  {% set o = r.overall %}
+  <header>
+    <h1>Backtest Results</h1>
+    <p class="sub">{{ cfg.stocks|join(', ') }} · {{ cfg.start }} → {{ cfg.end }}
+      · {{ cfg.entry_tf }} trigger / {{ cfg.confirm_tf }} confirm
+      · {{ cfg.stop_type }} stop</p>
+    <a class="btn-link" href="{{ url_for('index') }}">← New run</a>
+  </header>
+
+  {% if o.broken_data_warning %}
+    <div class="banner err">⚠ Average win &gt; 15% — per the strategy notes this almost
+      certainly means BROKEN / incomplete data, not a real result. Check the data loaded fully.</div>
+  {% endif %}
+
+  {% if r.errors %}
+    <div class="banner warn">Some symbols had issues:
+      {% for sym, msg in r.errors.items() %}<span class="pill">{{ sym }}: {{ msg }}</span>{% endfor %}
+    </div>
+  {% endif %}
+
+  <!-- ===== summary cards ===== -->
+  <section class="cards">
+    <div class="card"><div class="k">Trades</div><div class="v">{{ o.trades }}</div>
+      <div class="s">{{ o.longs }} long · {{ o.shorts }} short</div></div>
+    <div class="card"><div class="k">Win rate</div><div class="v">{{ o.win_rate|num(1) }}%</div></div>
+    <div class="card {{ 'pos' if o.avg_trade_net >= 0 else 'neg' }}">
+      <div class="k">Avg / trade (net)</div><div class="v">{{ o.avg_trade_net|num(3) }}%</div>
+      <div class="s">gross {{ o.avg_trade_gross|num(3) }}% · cost {{ o.avg_cost|num(3) }}%</div></div>
+    <div class="card {{ 'pos' if o.total_return >= 0 else 'neg' }}">
+      <div class="k">Total return</div><div class="v">{{ o.total_return|num(1) }}%</div>
+      <div class="s">${{ cfg.starting_capital|num(0) }} → ${{ o.final_equity|num(0) }}</div></div>
+    <div class="card neg"><div class="k">Max drawdown</div><div class="v">{{ o.max_drawdown|num(1) }}%</div></div>
+    <div class="card"><div class="k">Sharpe (ann.)</div><div class="v">{{ o.sharpe|num(2) }}</div></div>
+    <div class="card"><div class="k">Payoff</div><div class="v">{{ o.payoff|num(2) }}:1</div></div>
+    <div class="card"><div class="k">Profit factor</div><div class="v">{{ o.profit_factor|num(2) }}</div></div>
+  </section>
+
+  <!-- ===== equity curve ===== -->
+  <section class="panel">
+    <h2>Equity curve</h2>
+    <p class="hint">Compounding full capital across all trades in entry-time order (sequential sizing).</p>
+    <canvas id="equity" height="110"></canvas>
+  </section>
+
+  <!-- ===== out-of-sample ===== -->
+  {% if r.oos %}
+  <section class="panel">
+    <h2>Validation — in-sample vs out-of-sample <span class="hint">(split at {{ r.oos.cutoff }})</span></h2>
+    <table>
+      <thead><tr><th>Window</th><th>Trades</th><th>Win %</th><th>Avg/trade net</th><th>Total return</th><th>Max DD</th><th>Sharpe</th></tr></thead>
+      <tbody>
+        {% for name, m in [('In-sample', r.oos.in_sample), ('Out-of-sample', r.oos.out_of_sample)] %}
+        <tr>
+          <td>{{ name }}</td>
+          <td>{{ m.trades }}</td>
+          <td>{{ m.win_rate|num(1) }}</td>
+          <td class="{{ 'pos' if m.avg_trade_net >= 0 else 'neg' }}">{{ m.avg_trade_net|num(3) }}%</td>
+          <td class="{{ 'pos' if m.total_return >= 0 else 'neg' }}">{{ m.total_return|num(1) }}%</td>
+          <td class="neg">{{ m.max_drawdown|num(1) }}%</td>
+          <td>{{ m.sharpe|num(2) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="hint">If out-of-sample is much worse than in-sample, the parameters are likely overfit.</p>
+  </section>
+  {% endif %}
+
+  <!-- ===== per-stock ===== -->
+  <section class="panel">
+    <h2>Per-stock breakdown</h2>
+    <table>
+      <thead><tr><th>Symbol</th><th>Trades</th><th>Win %</th><th>Avg/trade net</th><th>Total return</th><th>Max DD</th></tr></thead>
+      <tbody>
+        {% for sym, m in r.per_stock.items() %}
+        <tr>
+          <td><strong>{{ sym }}</strong></td>
+          <td>{{ m.trades }}</td>
+          <td>{{ m.win_rate|num(1) }}</td>
+          <td class="{{ 'pos' if m.avg_trade_net >= 0 else 'neg' }}">{{ m.avg_trade_net|num(3) }}%</td>
+          <td class="{{ 'pos' if m.total_return >= 0 else 'neg' }}">{{ m.total_return|num(1) }}%</td>
+          <td class="neg">{{ m.max_drawdown|num(1) }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===== trade log ===== -->
+  <section class="panel">
+    <h2>Trade log
+      <a class="btn-link" href="{{ url_for('download_csv', job_id=job_id) }}">Download CSV ({{ r.trades|length }} trades)</a>
+    </h2>
+    {% set shown = r.trades|sort(attribute='entry_time') %}
+    <table class="log">
+      <thead><tr><th>#</th><th>Symbol</th><th>Dir</th><th>Entry</th><th>Exit</th>
+        <th>Entry $</th><th>Exit $</th><th>Bars</th><th>Reason</th><th>Net %</th></tr></thead>
+      <tbody>
+        {% for t in shown[:300] %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td>{{ t.symbol }}</td>
+          <td class="{{ 'pos' if t.direction=='long' else 'neg' }}">{{ t.direction }}</td>
+          <td>{{ t.entry_time.strftime('%Y-%m-%d %H:%M') }}</td>
+          <td>{{ t.exit_time.strftime('%Y-%m-%d %H:%M') }}</td>
+          <td>{{ t.entry_price|num(2) }}</td>
+          <td>{{ t.exit_price|num(2) }}</td>
+          <td>{{ t.bars_held }}</td>
+          <td>{{ t.exit_reason }}</td>
+          <td class="{{ 'pos' if t.net_pct >= 0 else 'neg' }}">{{ t.net_pct|num(2) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if r.trades|length > 300 %}<p class="hint">Showing first 300 of {{ r.trades|length }} — download the CSV for all.</p>{% endif %}
+  </section>
+
+  <footer class="foot">
+    Gross figures are before costs; net includes commission, slippage, spread &amp; financing.
+    Validate on more stocks/years before trusting. Double-digit avg wins = bad data, not a real edge.
+  </footer>
+</div>
+
+<script>
+  const curve = {{ o.equity_curve|tojson }};
+  const ctx = document.getElementById('equity');
+  if (curve.length) {
+    new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: curve.map(p => p.t),
+        datasets: [{
+          label: 'Equity ($)',
+          data: curve.map(p => p.v),
+          borderColor: '#4ea1ff',
+          backgroundColor: 'rgba(78,161,255,0.12)',
+          fill: true, pointRadius: 0, borderWidth: 2, tension: 0.05
+        }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { maxTicksLimit: 8, color: '#8a93a6' }, grid: { color: '#1e2433' } },
+          y: { ticks: { color: '#8a93a6' }, grid: { color: '#1e2433' } }
+        }
+      }
+    });
+  }
+</script>
+</body>
+</html>
