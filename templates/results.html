@@ -49,8 +49,12 @@
   <!-- ===== equity curve ===== -->
   <section class="panel">
     <h2>Equity curve</h2>
-    <p class="hint">Compounding full capital across all trades in entry-time order (sequential sizing).</p>
-    <canvas id="equity" height="110"></canvas>
+    <p class="hint">Shared cash balance: {{ cfg.position_pct|num(0) }}% of equity per position, max
+      {{ cfg.max_concurrent }} open at once. Overlapping trades compete for capital, so this is
+      portfolio P&amp;L — not each trade compounded on the full account.
+      {% if o.trades_skipped %}<br>{{ o.trades_taken }} of {{ o.trades }} signals taken;
+      {{ o.trades_skipped }} skipped (no free capital / slot at the time).{% endif %}</p>
+    <div class="chart-box"><canvas id="equity"></canvas></div>
   </section>
 
   <!-- ===== out-of-sample ===== -->
@@ -79,7 +83,7 @@
 
   <!-- ===== per-stock ===== -->
   <section class="panel">
-    <h2>Per-stock breakdown</h2>
+    <h2>Per-stock breakdown <span class="hint">(each symbol traded alone, same sizing rules)</span></h2>
     <table>
       <thead><tr><th>Symbol</th><th>Trades</th><th>Win %</th><th>Avg/trade net</th><th>Total return</th><th>Max DD</th></tr></thead>
       <tbody>

@@ -25,7 +25,13 @@ from data import DataClient
 from engine import BacktestConfig, run_backtest
 
 load_dotenv()
-app = Flask(__name__)
+
+# Anchor templates/static to this file so the app works no matter what working
+# directory it's launched from (e.g. `python -c "import app; app.app.run()"`).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+app = Flask(__name__,
+            template_folder=os.path.join(BASE_DIR, "templates"),
+            static_folder=os.path.join(BASE_DIR, "static"))
 
 # In-memory job registry. Fine for a local single-user tool.
 JOBS = OrderedDict()
@@ -105,6 +111,8 @@ def parse_config(form):
     cfg.financing_daily_pct = num("financing_daily_pct", cfg.financing_daily_pct)
 
     cfg.starting_capital = num("starting_capital", cfg.starting_capital)
+    cfg.position_pct = num("position_pct", cfg.position_pct)
+    cfg.max_concurrent = num("max_concurrent", cfg.max_concurrent, int)
     cfg.oos_split = num("oos_split", cfg.oos_split)
     return cfg
 
@@ -156,6 +164,26 @@ def _num_filter(v, dp=2):
 
 
 # ---------- routes ----------
+@app.route("/__debug_paths")
+def __debug_paths():
+    import sys
+    tdir = app.template_folder
+    try:
+        listing = os.listdir(tdir)
+    except Exception as e:
+        listing = f"listdir error: {e!r}"
+    return jsonify({
+        "app_file": __file__,
+        "base_dir": BASE_DIR,
+        "cwd": os.getcwd(),
+        "template_folder": tdir,
+        "template_folder_exists": os.path.isdir(tdir),
+        "template_listing": listing,
+        "results_isfile": os.path.isfile(os.path.join(tdir, "results.html")),
+        "argv": sys.argv,
+    })
+
+
 @app.route("/")
 def index():
     return render_template("index.html", cfg=BacktestConfig(),

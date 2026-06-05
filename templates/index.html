@@ -120,9 +120,11 @@
       <h2 class="sect-title"><span class="ic">🧪</span> Capital &amp; validation</h2>
       <div class="grid">
         <label class="field">Starting capital <span class="unit">$</span><input type="number" name="starting_capital" value="{{ cfg.starting_capital }}"></label>
+        <label class="field">Position size <span class="unit">% of equity / trade</span><input type="number" step="1" min="1" max="100" name="position_pct" value="{{ cfg.position_pct }}"></label>
+        <label class="field">Max concurrent <span class="unit">open positions</span><input type="number" step="1" min="1" name="max_concurrent" value="{{ cfg.max_concurrent }}"></label>
         <label class="field">Out-of-sample split <span class="unit">0–0.9, 0 = off</span><input type="number" step="0.05" min="0" max="0.9" name="oos_split" value="{{ cfg.oos_split }}"></label>
       </div>
-      <p class="hint">e.g. 0.3 holds out the last 30% of the date range and reports it separately — a quick overfitting check.</p>
+      <p class="hint">Positions share one cash balance: each trade uses <em>position size %</em> of equity, with at most <em>max concurrent</em> open at once — so overlapping trades compete for capital instead of each compounding the full account. e.g. 0.3 OOS split holds out the last 30% of the date range and reports it separately — a quick overfitting check.</p>
     </section>
 
     <div class="actionbar">

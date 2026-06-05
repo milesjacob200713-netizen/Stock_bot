@@ -74,8 +74,12 @@ class BacktestConfig:
     spread_pct: float = 0.01       # per side (half-spread)
     financing_daily_pct: float = 0.02   # per overnight held, on notional
 
-    # --- capital / validation ---
+    # --- capital / position sizing ---
     starting_capital: float = 10000.0
+    position_pct: float = 20.0     # % of equity put into each position (shared cash)
+    max_concurrent: int = 5        # cap on positions open at the same time
+
+    # --- validation ---
     oos_split: float = 0.0         # fraction of the date range held out (0 = off)
 
 
@@ -131,7 +135,14 @@ def market_regime(client, cfg):
         elif closes[i] < lower[i]:
             cur = "down"
         regimes.append(cur)
-    return {ix.date(): r for ix, r in zip(daily.index, regimes)}
+    # Map each trading day to the regime known as of the PRIOR day's close.
+    # An intraday entry on day D must not peek at D's own (not-yet-final) close,
+    # which is what regimes[D] is built from. So day D uses regimes[D-1].
+    dates = [ix.date() for ix in daily.index]
+    regime_map = {dates[i]: regimes[i - 1] for i in range(1, len(dates))}
+    if dates:
+        regime_map.setdefault(dates[0], regimes[0])  # first day has no prior; best-effort
+    return regime_map
 
 
 # ============================================================
@@ -180,21 +191,26 @@ def _run_trade(df, macd_line, sig_line, atr_series, pos, direction, cfg):
         stop = entry + stop_dist
         tp = entry * (1 - cfg.take_profit_pct / 100) if cfg.use_take_profit else None
 
+    has_open = "open" in df.columns
     end = min(pos + 1 + cfg.max_hold_bars, len(df))
     for j in range(pos + 1, end):
         lo, hi, cl = df["low"].iloc[j], df["high"].iloc[j], df["close"].iloc[j]
+        op = df["open"].iloc[j] if has_open else cl
         if direction == "long":
             if lo <= stop:
-                return _make_trade(df, pos, j, entry, stop, direction, "stop", cfg)
+                # a gap-down opens past the stop -> you fill at the (worse) open
+                return _make_trade(df, pos, j, entry, min(stop, op), direction, "stop", cfg)
             if tp is not None and hi >= tp:
-                return _make_trade(df, pos, j, entry, tp, direction, "target", cfg)
+                # a gap-up opens past the target -> fill at the (better) open
+                return _make_trade(df, pos, j, entry, max(tp, op), direction, "target", cfg)
             if macd_line.iloc[j - 1] >= sig_line.iloc[j - 1] and macd_line.iloc[j] < sig_line.iloc[j]:
                 return _make_trade(df, pos, j, entry, cl, direction, "macd", cfg)
         else:
             if hi >= stop:
-                return _make_trade(df, pos, j, entry, stop, direction, "stop", cfg)
+                # a gap-up against a short opens past the stop -> fill at the worse open
+                return _make_trade(df, pos, j, entry, max(stop, op), direction, "stop", cfg)
             if tp is not None and lo <= tp:
-                return _make_trade(df, pos, j, entry, tp, direction, "target", cfg)
+                return _make_trade(df, pos, j, entry, min(tp, op), direction, "target", cfg)
             if macd_line.iloc[j - 1] <= sig_line.iloc[j - 1] and macd_line.iloc[j] > sig_line.iloc[j]:
                 return _make_trade(df, pos, j, entry, cl, direction, "macd", cfg)
 
@@ -262,7 +278,8 @@ def backtest_stock(symbol, df_entry, df_confirm, regime_map, cfg):
 # ============================================================
 def _empty_metrics(starting_capital=0.0):
     return {
-        "trades": 0, "longs": 0, "shorts": 0, "win_rate": 0.0,
+        "trades": 0, "trades_taken": 0, "trades_skipped": 0,
+        "longs": 0, "shorts": 0, "win_rate": 0.0,
         "avg_win": 0.0, "avg_loss": 0.0, "payoff": None, "profit_factor": None,
         "avg_trade_net": 0.0, "avg_trade_gross": 0.0, "avg_cost": 0.0,
         "total_return": 0.0, "max_drawdown": 0.0, "sharpe": None,
@@ -271,7 +288,63 @@ def _empty_metrics(starting_capital=0.0):
     }
 
 
-def compute_metrics(trades, starting_capital):
+def simulate_portfolio(trades, starting_capital, position_pct, max_concurrent):
+    """Event-driven portfolio: every position draws from ONE shared cash balance,
+    is sized at `position_pct` of current equity, and at most `max_concurrent` can
+    be open at once. Trades that overlap in time therefore compete for the same
+    capital instead of each compounding the full balance (which was the old bug
+    that wildly inflated returns).
+
+    Returns (equity_points, final_equity, max_drawdown_pct, taken, skipped).
+    Equity is marked on each exit, since realized P&L only changes the balance
+    when a position closes.
+    """
+    cap = max_concurrent if (max_concurrent and max_concurrent > 0) else len(trades)
+    frac = max(position_pct, 0.0) / 100.0
+
+    # entry/exit events in time order; exits (0) before entries (1) on the same
+    # timestamp so capital freed by a close can be redeployed on that bar.
+    events = []
+    for i, t in enumerate(trades):
+        events.append((t["entry_time"], 1, i))
+        events.append((t["exit_time"], 0, i))
+    events.sort(key=lambda e: (e[0], e[1]))
+
+    cash = float(starting_capital)
+    open_pos = {}                      # trade idx -> invested cost basis
+    pts, peak, max_dd = [], float(starting_capital), 0.0
+    taken = skipped = 0
+
+    def equity():
+        return cash + sum(open_pos.values())
+
+    for ts, kind, i in events:
+        if kind == 1:                  # entry
+            if len(open_pos) >= cap:
+                skipped += 1
+                continue
+            alloc = min(equity() * frac, cash)
+            if alloc <= 0:             # no free cash -> can't take it
+                skipped += 1
+                continue
+            cash -= alloc
+            open_pos[i] = alloc
+            taken += 1
+            continue                   # equity unchanged at entry; nothing to plot
+        # exit
+        if i in open_pos:
+            invested = open_pos.pop(i)
+            cash += invested * (1 + trades[i]["net_pct"] / 100.0)
+        eq = equity()
+        pts.append((ts, eq))
+        peak = max(peak, eq)
+        if peak > 0:
+            max_dd = min(max_dd, (eq - peak) / peak)
+
+    return pts, equity(), 100.0 * max_dd, taken, skipped
+
+
+def compute_metrics(trades, starting_capital, position_pct=100.0, max_concurrent=1):
     if not trades:
         return _empty_metrics(starting_capital)
 
@@ -287,20 +360,21 @@ def compute_metrics(trades, starting_capital):
     payoff = (avg_win / abs(avg_loss)) if avg_loss != 0 else None
     profit_factor = (wins.sum() / abs(losses.sum())) if losses.sum() != 0 else None
 
-    # equity curve: compound full capital per trade, in entry-time order
-    equity = np.empty(len(net))
-    bal = starting_capital
-    for i, r in enumerate(net):
-        bal *= (1 + r / 100.0)
-        equity[i] = bal
-    total_return = 100 * (equity[-1] / starting_capital - 1)
+    # realistic equity curve: positions share one cash balance and compete for it
+    # (see simulate_portfolio). Marked on exits, in chronological order.
+    pts, final_equity, max_dd, taken, skipped = simulate_portfolio(
+        trades, starting_capital, position_pct, max_concurrent)
+    total_return = 100 * (final_equity / starting_capital - 1) if starting_capital else 0.0
 
-    # max drawdown
-    peak = np.maximum.accumulate(equity)
-    dd = (equity - peak) / peak
-    max_dd = 100 * float(dd.min())
+    if pts:
+        start_t = df["entry_time"].min()
+        equity_curve = [{"t": start_t.isoformat(), "v": float(starting_capital)}]
+        equity_curve += [{"t": t.isoformat(), "v": float(v)} for t, v in pts]
+    else:
+        equity_curve = []
 
-    # annualized Sharpe (per-trade based)
+    # annualized Sharpe (per-trade based — a signal-quality measure, independent
+    # of position sizing)
     span_days = (df["exit_time"].max() - df["entry_time"].min()).days or 1
     trades_per_year = len(net) / (span_days / 365.25)
     std = float(net.std(ddof=1)) if len(net) > 1 else 0.0
@@ -308,6 +382,8 @@ def compute_metrics(trades, starting_capital):
 
     return {
         "trades": int(len(net)),
+        "trades_taken": int(taken),
+        "trades_skipped": int(skipped),
         "longs": int((df["direction"] == "long").sum()),
         "shorts": int((df["direction"] == "short").sum()),
         "win_rate": float(win_rate),
@@ -319,15 +395,12 @@ def compute_metrics(trades, starting_capital):
         "avg_trade_gross": float(gross.mean()),
         "avg_cost": float(df["cost_pct"].mean()),
         "total_return": float(total_return),
-        "max_drawdown": max_dd,
+        "max_drawdown": float(max_dd),
         "sharpe": float(sharpe) if sharpe is not None else None,
-        "final_equity": float(equity[-1]),
+        "final_equity": float(final_equity),
         # sanity flag from the original strategy notes
         "broken_data_warning": bool(avg_win > 15),
-        "equity_curve": [
-            {"t": t.isoformat(), "v": float(v)}
-            for t, v in zip(df["exit_time"], equity)
-        ],
+        "equity_curve": equity_curve,
     }
 
 
@@ -372,14 +445,16 @@ def run_backtest(cfg, client, progress=None):
             else:
                 trades = backtest_stock(sym, df_entry, df_confirm, regime_map, cfg)
                 all_trades.extend(trades)
-                per_stock[sym] = compute_metrics(trades, cfg.starting_capital)
+                per_stock[sym] = compute_metrics(
+                    trades, cfg.starting_capital, cfg.position_pct, cfg.max_concurrent)
         except Exception as e:
             errors[sym] = str(e)
         completed += 1
         report(completed, total, f"Finished {sym}.")
 
     report(total, total, "Computing metrics...")
-    overall = compute_metrics(all_trades, cfg.starting_capital)
+    overall = compute_metrics(
+        all_trades, cfg.starting_capital, cfg.position_pct, cfg.max_concurrent)
 
     # out-of-sample validation split
     oos = None
@@ -389,8 +464,10 @@ def run_backtest(cfg, client, progress=None):
         oos_trades = [t for t in all_trades if t["entry_time"].date() >= cutoff]
         oos = {
             "cutoff": cutoff.isoformat(),
-            "in_sample": compute_metrics(is_trades, cfg.starting_capital),
-            "out_of_sample": compute_metrics(oos_trades, cfg.starting_capital),
+            "in_sample": compute_metrics(
+                is_trades, cfg.starting_capital, cfg.position_pct, cfg.max_concurrent),
+            "out_of_sample": compute_metrics(
+                oos_trades, cfg.starting_capital, cfg.position_pct, cfg.max_concurrent),
         }
 
     report(total, total, "Done.")
