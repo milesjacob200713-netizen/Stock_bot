@@ -1,7 +1,8 @@
 {
   "permissions": {
     "allow": [
-      "PowerShell(python _smoketest2.py)"
+      "PowerShell(python _smoketest2.py)",
+      "Bash(python -c ' *)"
     ]
   }
 }

@@ -164,26 +164,6 @@ def _num_filter(v, dp=2):
 
 
 # ---------- routes ----------
-@app.route("/__debug_paths")
-def __debug_paths():
-    import sys
-    tdir = app.template_folder
-    try:
-        listing = os.listdir(tdir)
-    except Exception as e:
-        listing = f"listdir error: {e!r}"
-    return jsonify({
-        "app_file": __file__,
-        "base_dir": BASE_DIR,
-        "cwd": os.getcwd(),
-        "template_folder": tdir,
-        "template_folder_exists": os.path.isdir(tdir),
-        "template_listing": listing,
-        "results_isfile": os.path.isfile(os.path.join(tdir, "results.html")),
-        "argv": sys.argv,
-    })
-
-
 @app.route("/")
 def index():
     return render_template("index.html", cfg=BacktestConfig(),
